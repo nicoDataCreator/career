@@ -50,11 +50,15 @@ function loadInitialState(): CareerState {
     if (raw) {
       const parsed = JSON.parse(raw) as CareerState;
       if (parsed && Array.isArray(parsed.companies) && Array.isArray(parsed.outbound)) {
-        return parsed;
+        // Strip legacy synthetic outbound leads so Outbound stays empty until real data is connected
+        const realOutbound = parsed.outbound.filter(
+          (l) => !/^demo\d+@example\.com$/i.test(l.uid) && !/^@demo_brand\d+$/i.test(l.username)
+        );
+        return { ...parsed, outbound: realOutbound };
       }
     }
   } catch {
-    // Fallback cleanly to deterministic synthetic demo state
+    // Fallback cleanly to deterministic initial state
   }
   return createDemoState();
 }
@@ -150,6 +154,10 @@ export default function App() {
       ...prev,
       outbound: prev.outbound.map((l) => (l.uid === uid ? { ...l, stage } : l)),
     }));
+  };
+
+  const handleClearLeads = () => {
+    setState((prev) => ({ ...prev, outbound: [] }));
   };
 
   const sidebarContent = (
@@ -270,7 +278,9 @@ export default function App() {
           </div>
 
           <div className="text-xs text-[#8b949e] whitespace-nowrap shrink-0">
-            Demo pública · datos sintéticos
+            {activeTab === 'outbound'
+              ? 'Outbound · lista real (solo lectura)'
+              : 'Demo pública · datos sintéticos'}
           </div>
         </header>
 
@@ -315,6 +325,7 @@ export default function App() {
               leads={state.outbound}
               onImportLeads={handleImportLeads}
               onUpdateLeadStage={handleUpdateLeadStage}
+              onClearLeads={handleClearLeads}
             />
           )}
         </main>

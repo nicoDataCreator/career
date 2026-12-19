@@ -6,8 +6,6 @@ import {
   CurriculumItem,
   Deliverable,
   Opportunity,
-  OutboundLead,
-  OutboundStage,
   WeeklyLog,
 } from './types';
 
@@ -93,71 +91,6 @@ const DEMO_OPPS: Array<[string, string, Opportunity['stage'], number, number, nu
   ['Andes Logistics', 'Head of Partnerships', 'final', 70000, 90000, 55000, 'Caso final + referencias', 20, 'demo sintetico'],
 ];
 
-// Deterministic PRNG so the demo sandbox always resets cleanly to identical synthetic leads
-function mulberry32(seed: number): () => number {
-  let a = seed;
-  return function () {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function seedOutboundDemo(n = 48): OutboundLead[] {
-  const rnd = mulberry32(42);
-  const pick = <T,>(arr: T[]): T => arr[Math.floor(rnd() * arr.length)];
-  const randInt = (min: number, max: number) => min + Math.floor(rnd() * (max - min + 1));
-
-  const today = todayISO();
-  const comps = [
-    'NordFulfill', 'Milano ShipTech', 'Andes Logistics', 'Iberia Last Mile',
-    'Alpine Freight', 'Baltic 3PL', 'Tiber Commerce', 'Atlas Fulfillment',
-    'Vela Shipping', 'Pampa Cargo', 'Ebro Supply', 'Lumen Brands',
-    'Delta Pets', 'Aurora Beauty', 'Kappa Sports', 'Vela Retail',
-  ];
-  const names = [
-    'L. Ferrer', 'M. Bellini', 'S. Andrade', 'J. Kowalski', 'E. Rossi', 'T. Silva',
-    'A. Beltran', 'L. Nielsen', 'P. Costa', 'R. Vidal', 'N. Marino', 'C. Ortega',
-  ];
-  const pool: OutboundStage[] = [
-    ...Array(6).fill('nuevo'),
-    ...Array(18).fill('contactado'),
-    ...Array(10).fill('respondio'),
-    ...Array(7).fill('reunion'),
-    ...Array(4).fill('oportunidad'),
-    ...Array(2).fill('cliente'),
-    ...Array(5).fill('descartado'),
-  ];
-
-  const leads: OutboundLead[] = [];
-  for (let i = 0; i < n; i++) {
-    const stg = pool[i % pool.length];
-    leads.push({
-      uid: `demo${i}@example.com`,
-      company: comps[i % comps.length],
-      contact: names[i % names.length],
-      role: 'Founder',
-      email: `demo${i}@example.com`,
-      country: pick(['ES', 'IT', 'LATAM']),
-      channel: pick(['Email', 'LinkedIn', 'DM']),
-      source: pick(['Apollo', 'Referido', 'Evento', 'Inbound']),
-      status_raw: stg,
-      stage: stg,
-      last_touch: addDaysISO(today, -randInt(0, 45)),
-      touches: randInt(1, 6),
-      notes: 'sintetico',
-      updated_at: today,
-      username: `@demo_brand${i}`,
-      followers: pick([8000, 25000, 60000, 150000, 400000]),
-      sector: pick(['Moda', 'Belleza', 'Suplementos', 'Hogar', 'Mascotas', 'Deporte']),
-      arr: pick([80000, 150000, 300000, 600000, 1200000]),
-      link: `https://instagram.com/demo_brand${i}`,
-    });
-  }
-  return leads;
-}
 
 export function createDemoState(): CareerState {
   const today = todayISO();
@@ -253,6 +186,6 @@ export function createDemoState(): CareerState {
     weekly_log,
     curriculum,
     deliverables,
-    outbound: seedOutboundDemo(48),
+    outbound: [],
   };
 }
