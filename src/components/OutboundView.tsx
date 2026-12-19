@@ -32,6 +32,7 @@ import {
   SheetsApiError,
   type SpreadsheetMeta,
 } from '../lib/sheets';
+import { readApiJson } from '../lib/http';
 import { HorizontalBarChart, VerticalBarChart } from './Charts';
 import { ColdEmailDrawer } from './ColdEmailDrawer';
 
@@ -115,8 +116,8 @@ export function OutboundView({
 
   useEffect(() => {
     fetch('/api/config/providers')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { sheetConfigured?: boolean } | null) => {
+      .then((r) => (r.ok ? readApiJson<{ sheetConfigured?: boolean }>(r, '') : null))
+      .then((data) => {
         if (data && typeof data.sheetConfigured === 'boolean') {
           setServerSheetConfigured(data.sheetConfigured);
         }
@@ -200,21 +201,21 @@ export function OutboundView({
         headers: { Authorization: `Bearer ${token}` },
       });
 
-      const data = (await res.json().catch(() => null)) as {
+      const data = await readApiJson<{
         error?: string;
         title?: string;
         tab?: string;
         tabs?: Array<{ sheetId: number; title: string }>;
         rows?: Array<Record<string, string>>;
-      } | null;
+      }>(res, `Error al leer Google Sheets (HTTP ${res.status}).`);
 
-      if (!res.ok || !data || data.error) {
+      if (!res.ok || data.error) {
         if (res.status === 401) {
           clearCachedSheetsToken();
           setAccessToken(null);
           setUser(null);
         }
-        throw new Error(data?.error || `Error al leer Google Sheets (HTTP ${res.status}).`);
+        throw new Error(data.error || `Error al leer Google Sheets (HTTP ${res.status}).`);
       }
 
       setSheetMeta({
@@ -253,15 +254,23 @@ export function OutboundView({
       if (opts.gid) params.set('gid', opts.gid);
       const qs = params.toString();
       const res = await fetch(`/api/outbound/sheet/public${qs ? `?${qs}` : ''}`);
-      const data = (await res.json().catch(() => null)) as {
+      const data = await readApiJson<{
         error?: string;
         title?: string;
         rows?: Array<Record<string, string>>;
-      } | null;
+      }>(res, `Error al leer la hoja (HTTP ${res.status}).`);
 
-      if (!res.ok || !data || data.error) {
+      if (!res.ok || data.error) {
         if (opts.silentIfPrivate && res.status === 403) return;
-        throw new Error(data?.error || `Error al leer la hoja (HTTP ${res.status}).`);
+        throw new Error(data.error || `Error al leer la hoja (HTTP ${res.status}).`);
+      }
+
+      if (data.title && !sheetMeta) {
+        setSheetMeta({
+          spreadsheetId: opts.sheetId || 'server-configured',
+          title: data.title,
+          tabs: [],
+        });
       }
 
       const summary = upsertOutbound(leads, data.rows ?? []);

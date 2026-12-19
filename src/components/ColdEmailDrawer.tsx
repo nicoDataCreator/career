@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, Loader2, Sparkles, X } from 'lucide-react';
 import { OutboundLead } from '../core/types';
+import { readApiJson } from '../lib/http';
 
 type ProviderChoice = 'auto' | 'gemini' | 'openrouter';
 
@@ -58,8 +59,8 @@ export function ColdEmailDrawer({ lead, onClose }: ColdEmailDrawerProps) {
     setCopiedField(null);
 
     fetch('/api/config/providers')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: ProviderStatus | null) => {
+      .then((r) => (r.ok ? readApiJson<ProviderStatus>(r, '') : null))
+      .then((data) => {
         if (data) setProviderStatus(data);
       })
       .catch(() => {
@@ -104,12 +105,13 @@ export function ColdEmailDrawer({ lead, onClose }: ColdEmailDrawerProps) {
         }),
       });
 
-      const data = (await res.json().catch(() => null)) as
-        | (ColdEmailResponse & { error?: string })
-        | null;
+      const data = await readApiJson<ColdEmailResponse & { error?: string }>(
+        res,
+        `Error al generar el email (HTTP ${res.status}).`
+      );
 
-      if (!res.ok || !data || data.error) {
-        throw new Error(data?.error || `Error al generar el email (HTTP ${res.status}).`);
+      if (!res.ok || data.error) {
+        throw new Error(data.error || `Error al generar el email (HTTP ${res.status}).`);
       }
 
       setResult(data);

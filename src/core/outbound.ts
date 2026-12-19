@@ -97,21 +97,74 @@ export function parseMoney(s: string): number | null {
   let t = String(s || '')
     .trim()
     .toLowerCase()
-    .replace(/[€$\s]/g, '');
-  if (!t) return null;
+    .replace(/[€$£\s]/g, '');
+  if (!t || t === 'n/a' || t === 'na' || t === '-' || t === '—') return null;
   let mult = 1;
   const last = t[t.length - 1];
   if (last === 'k' || last === 'm') {
     mult = last === 'k' ? 1000 : 1000000;
     t = t.slice(0, -1);
   }
-  if (/^\d{1,3}([.,]\d{3})+$/.test(t)) {
+  if (!t || /[^0-9.,-]/.test(t)) return null;
+
+  // US thousands + optional decimals: e.g. 561,150.00 or 2,291,900.5
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) {
+    t = t.replace(/,/g, '');
+  // EU thousands + optional decimals: e.g. 561.150,00 or 2.291.900,5
+  } else if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) {
+    t = t.replace(/\./g, '').replace(',', '.');
+  // Pure thousands with single/repeated separator: e.g. 6.044 or 1,064
+  } else if (/^-?\d{1,3}([.,]\d{3})+$/.test(t)) {
     t = t.replace(/[.,]/g, '');
+  // Simple decimal with comma: e.g. 12,99
+  } else if (/^-?\d+,\d{1,2}$/.test(t)) {
+    t = t.replace(',', '.');
+  // Fallback: remove stray commas if both dot and comma appear, else swap comma to dot
+  } else if (t.includes('.') && t.includes(',')) {
+    if (t.lastIndexOf('.') > t.lastIndexOf(',')) {
+      t = t.replace(/,/g, '');
+    } else {
+      t = t.replace(/\./g, '').replace(',', '.');
+    }
   } else {
     t = t.replace(',', '.');
   }
+
   const val = Number(t);
   return Number.isFinite(val) ? val * mult : null;
+}
+
+export function extractEmail(raw: string): string {
+  const match = String(raw || '').match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  return match ? match[0].toLowerCase() : '';
+}
+
+export function normalizeProfileUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const low = trimmed.toLowerCase();
+  if (low === 'n/a' || low === 'na' || low === 'no visible' || low === '-' || low === '—') {
+    return '';
+  }
+  // Ignore phone numbers (digits, spaces, +, -, parentheses, commas)
+  if (/^[\d\s+\-(),/.]+$/.test(trimmed)) return '';
+
+  // Remove accidental spaces after slashes inside URLs (e.g. "https://www.instagram.com/ handle")
+  const compact = trimmed.replace(/\/\s+/g, '/').split(/\s+/)[0] ?? '';
+  if (!compact || !compact.includes('.')) return '';
+
+  // Avoid treating plain emails as links
+  if (compact.includes('@') && !/^https?:\/\//i.test(compact)) return '';
+
+  const candidate = /^https?:\/\//i.test(compact) ? compact : `https://${compact}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname.includes('.') || !/[a-z]/i.test(parsed.hostname)) return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
 export function parseDate(s: string): string | null {
@@ -237,12 +290,13 @@ export function upsertOutbound(
 
   for (const r of rows) {
     const g = (c: string) => String(r[mp[c] ?? ''] ?? '').trim();
-    const email = g('email').toLowerCase();
+    const rawEmailField = g('email');
+    const extractedEmail = extractEmail(rawEmailField);
+    const email = extractedEmail || rawEmailField.toLowerCase();
     const cont = g('contact');
     const comp = g('company') || cont;
     const uname = g('username');
-    const validEmail = email.includes('@') && email.includes('.') ? email : '';
-    const uid = validEmail || norm(uname) || norm(`${comp}|${cont}`) || email;
+    const uid = extractedEmail || norm(uname) || norm(`${comp}|${cont}`) || email;
     if (!uid.replace(/\|/g, '')) {
       sin_uid++;
       continue;
@@ -257,6 +311,8 @@ export function upsertOutbound(
     const lt = parseDate(g('last_touch'));
     const touchesNum = Number.parseFloat(g('touches') || '0');
     const touches = Number.isFinite(touchesNum) ? Math.trunc(touchesNum) : 0;
+    const col1Raw = String(r['Column 1'] ?? r['column 1'] ?? r['Columna 1'] ?? '').trim();
+    const link = normalizeProfileUrl(g('link')) || normalizeProfileUrl(col1Raw);
 
     const existing = map.get(uid);
     if (existing) {
@@ -265,6 +321,7 @@ export function upsertOutbound(
         company: comp,
         contact: cont,
         role: g('role'),
+        email: extractedEmail || existing.email,
         country: g('country'),
         channel: g('channel'),
         source: g('source'),
@@ -279,7 +336,7 @@ export function upsertOutbound(
         followers: foll !== null ? Math.trunc(foll) : null,
         sector: g('sector'),
         arr,
-        link: g('link'),
+        link: link || normalizeProfileUrl(existing.link),
       });
       actualizados++;
     } else {
@@ -288,7 +345,7 @@ export function upsertOutbound(
         company: comp,
         contact: cont,
         role: g('role'),
-        email,
+        email: extractedEmail || (rawEmailField.toLowerCase() === 'n/a' ? '' : email),
         country: g('country'),
         channel: g('channel'),
         source: g('source'),
@@ -302,7 +359,7 @@ export function upsertOutbound(
         followers: foll !== null ? Math.trunc(foll) : null,
         sector: g('sector'),
         arr,
-        link: g('link'),
+        link,
       });
       nuevos++;
     }
