@@ -257,6 +257,18 @@ async function generateWithOpenRouter(
   throw new Error(lastError);
 }
 
+function getConfiguredSheetId(): string {
+  const id = (process.env.OUTBOUND_SHEET_ID || process.env.CAREER_OS_SHEET || '').trim();
+  return /^[a-zA-Z0-9_-]{15,100}$/.test(id) ? id : '';
+}
+
+function getBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token.length >= 10 && token.length <= 4096 ? token : null;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
@@ -265,7 +277,128 @@ async function startServer() {
     res.json({
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       openrouterConfigured: Boolean(process.env.OPENROUTER_API_KEY),
+      sheetConfigured: Boolean(getConfiguredSheetId()),
     });
+  });
+
+  app.get('/api/outbound/sheet/rows', async (req: Request, res: Response) => {
+    const sheetId = getConfiguredSheetId();
+    if (!sheetId) {
+      res.status(404).json({
+        error: 'OUTBOUND_SHEET_ID no está configurada en Settings > Secrets.',
+      });
+      return;
+    }
+
+    const token = getBearerToken(req);
+    if (!token) {
+      res.status(401).json({
+        error: 'Falta autorización de Google. Inicia sesión para leer la hoja.',
+      });
+      return;
+    }
+
+    const requestedTab = cleanText(req.query.tab, 120);
+
+    try {
+      const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        sheetId
+      )}?fields=properties.title,sheets.properties(sheetId,title)`;
+
+      const metaRes = await fetch(metaUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!metaRes.ok) {
+        const status = metaRes.status;
+        if (status === 401) {
+          res.status(401).json({ error: 'Tu sesión de Google caducó. Vuelve a conectar tu cuenta.' });
+          return;
+        }
+        if (status === 403) {
+          res.status(403).json({
+            error: 'No tienes permiso de lectura sobre la hoja configurada.',
+          });
+          return;
+        }
+        if (status === 404) {
+          res.status(404).json({
+            error: 'No se encontró la hoja configurada en el servidor.',
+          });
+          return;
+        }
+        res.status(status).json({ error: `Error al leer metadatos de Google Sheets (HTTP ${status}).` });
+        return;
+      }
+
+      const metaJson = (await metaRes.json()) as {
+        properties?: { title?: string };
+        sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+      };
+
+      const tabs = (metaJson.sheets ?? [])
+        .map((s) => ({
+          sheetId: s.properties?.sheetId ?? 0,
+          title: s.properties?.title ?? '',
+        }))
+        .filter((t) => Boolean(t.title));
+
+      if (tabs.length === 0) {
+        res.status(422).json({ error: 'La hoja no contiene pestañas legibles.' });
+        return;
+      }
+
+      const targetTab =
+        requestedTab && tabs.some((t) => t.title === requestedTab)
+          ? requestedTab
+          : tabs[0].title;
+
+      const safeRange = `'${targetTab.replace(/'/g, "''")}'`;
+      const valuesUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        sheetId
+      )}/values/${encodeURIComponent(safeRange)}`;
+
+      const valRes = await fetch(valuesUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!valRes.ok) {
+        const status = valRes.status;
+        if (status === 401) {
+          res.status(401).json({ error: 'Tu sesión de Google caducó. Vuelve a conectar tu cuenta.' });
+          return;
+        }
+        res.status(status).json({ error: `Error al leer filas de Google Sheets (HTTP ${status}).` });
+        return;
+      }
+
+      const valJson = (await valRes.json()) as { values?: string[][] };
+      const vals = valJson.values ?? [];
+      const rows: Array<Record<string, string>> = [];
+
+      if (vals.length >= 2) {
+        const headers = vals[0].map((h) => String(h ?? '').trim());
+        for (let i = 1; i < vals.length; i++) {
+          const row = vals[i] ?? [];
+          if (!row.some((cell) => String(cell ?? '').trim().length > 0)) continue;
+          const rec: Record<string, string> = {};
+          headers.forEach((h, idx) => {
+            if (h) rec[h] = String(row[idx] ?? '').trim();
+          });
+          rows.push(rec);
+        }
+      }
+
+      res.json({
+        title: metaJson.properties?.title || 'Hoja de outbound',
+        tab: targetTab,
+        tabs,
+        rows,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al conectar con Google Sheets.';
+      res.status(500).json({ error: msg });
+    }
   });
 
   app.post('/api/outbound/research-email', async (req: Request, res: Response) => {

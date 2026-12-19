@@ -101,12 +101,28 @@ export function OutboundView({
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [importSummary, setImportSummary] = useState<UpsertSummary | null>(null);
+  const [serverSheetConfigured, setServerSheetConfigured] = useState<boolean>(false);
+  const [showCustomSheet, setShowCustomSheet] = useState<boolean>(false);
+  const autoSyncedRef = useRef(false);
 
   // Filters & drawers
   const [stageFilter, setStageFilter] = useState<OutboundStage[]>(OUTBOUND_STAGES);
   const [search, setSearch] = useState('');
   const [emailLead, setEmailLead] = useState<OutboundLead | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/config/providers')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { sheetConfigured?: boolean } | null) => {
+        if (data && typeof data.sheetConfigured === 'boolean') {
+          setServerSheetConfigured(data.sheetConfigured);
+        }
+      })
+      .catch(() => {
+        setServerSheetConfigured(false);
+      });
+  }, []);
 
   useEffect(() => {
     const unsubscribe = initSheetsAuth(
@@ -165,7 +181,76 @@ export function OutboundView({
     setSheetMeta(null);
   };
 
+  const handleSyncServerSheet = async (tokenOverride?: string, overrideTab?: string) => {
+    const token = tokenOverride ?? accessToken;
+    if (!token) {
+      setSyncError('Primero inicia sesión con Google para leer tu hoja.');
+      return;
+    }
+
+    setSyncError(null);
+    setImportSummary(null);
+    setIsSyncing(true);
+    try {
+      const targetTabParam = overrideTab || selectedTab;
+      const query = targetTabParam ? `?tab=${encodeURIComponent(targetTabParam)}` : '';
+      const res = await fetch(`/api/outbound/sheet/rows${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      const data = (await res.json().catch(() => null)) as {
+        error?: string;
+        title?: string;
+        tab?: string;
+        tabs?: Array<{ sheetId: number; title: string }>;
+        rows?: Array<Record<string, string>>;
+      } | null;
+
+      if (!res.ok || !data || data.error) {
+        if (res.status === 401) {
+          clearCachedSheetsToken();
+          setAccessToken(null);
+          setUser(null);
+        }
+        throw new Error(data?.error || `Error al leer Google Sheets (HTTP ${res.status}).`);
+      }
+
+      setSheetMeta({
+        spreadsheetId: 'server-configured',
+        title: data.title || 'Hoja de outbound',
+        tabs: data.tabs ?? [],
+      });
+      if (data.tab) setSelectedTab(data.tab);
+
+      const summary = upsertOutbound(leads, data.rows ?? []);
+      setImportSummary(summary);
+      onImportLeads(summary.next);
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+      );
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Error al sincronizar con Google Sheets.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (serverSheetConfigured && accessToken && !showCustomSheet && !autoSyncedRef.current) {
+      autoSyncedRef.current = true;
+      void handleSyncServerSheet(accessToken);
+    }
+    if (!accessToken) {
+      autoSyncedRef.current = false;
+    }
+  }, [serverSheetConfigured, accessToken, showCustomSheet]);
+
   const handleSyncSheet = async (overrideTab?: string) => {
+    if (serverSheetConfigured && !showCustomSheet) {
+      await handleSyncServerSheet(undefined, overrideTab);
+      return;
+    }
+
     setSyncError(null);
     setImportSummary(null);
 
@@ -358,13 +443,37 @@ export function OutboundView({
 
       {/* Sheet ID & Tab selector */}
       <div className="grid grid-cols-1 md:grid-cols-[1fr_200px_auto] gap-2.5 pt-3 border-t border-[#21262d]">
-        <input
-          type="text"
-          value={sheetInput}
-          onChange={(e) => setSheetInput(e.target.value)}
-          placeholder="Pega el ID o la URL completa de tu Google Sheet"
-          className="w-full rounded-md bg-[#0d1117] border border-[#30363d] px-3 py-2 text-xs font-mono text-[#e6edf3] placeholder:text-[#6e7681] focus:outline-none focus:border-[#3fb950]"
-        />
+        {serverSheetConfigured && !showCustomSheet ? (
+          <div className="flex items-center justify-between gap-3 rounded-md bg-[#0d1117] border border-[#21262d] px-3 py-2 text-xs text-[#8b949e]">
+            <span>Hoja configurada en el servidor (ID oculto)</span>
+            <button
+              type="button"
+              onClick={() => setShowCustomSheet(true)}
+              className="text-[#c9d1d9] hover:text-[#3fb950] underline cursor-pointer shrink-0"
+            >
+              Usar otra hoja
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={sheetInput}
+              onChange={(e) => setSheetInput(e.target.value)}
+              placeholder="Pega el ID o la URL completa de tu Google Sheet"
+              className="w-full rounded-md bg-[#0d1117] border border-[#30363d] px-3 py-2 text-xs font-mono text-[#e6edf3] placeholder:text-[#6e7681] focus:outline-none focus:border-[#3fb950]"
+            />
+            {serverSheetConfigured && (
+              <button
+                type="button"
+                onClick={() => setShowCustomSheet(false)}
+                className="text-xs text-[#8b949e] hover:text-[#e6edf3] whitespace-nowrap cursor-pointer"
+              >
+                Usar env
+              </button>
+            )}
+          </div>
+        )}
 
         {sheetMeta && sheetMeta.tabs.length > 0 ? (
           <select
@@ -391,7 +500,11 @@ export function OutboundView({
 
         <button
           type="button"
-          disabled={isSyncing || !accessToken || !sheetInput.trim()}
+          disabled={
+            isSyncing ||
+            !accessToken ||
+            ((!serverSheetConfigured || showCustomSheet) && !sheetInput.trim())
+          }
           onClick={() => void handleSyncSheet()}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md bg-[#3fb950] hover:bg-[#2ea043] disabled:opacity-50 text-[#0d1117] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
@@ -400,7 +513,7 @@ export function OutboundView({
           ) : (
             <RefreshCw className="w-3.5 h-3.5" />
           )}
-          Sincronizar hoja
+          {serverSheetConfigured && !showCustomSheet ? 'Actualizar ahora' : 'Sincronizar hoja'}
         </button>
       </div>
 
