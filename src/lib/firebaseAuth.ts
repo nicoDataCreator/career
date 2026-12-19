@@ -14,6 +14,7 @@ const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
+provider.setCustomParameters({ prompt: 'select_account' });
 for (const scope of SHEETS_SCOPES) {
   provider.addScope(scope);
 }
@@ -21,6 +22,37 @@ for (const scope of SHEETS_SCOPES) {
 let isSigningIn = false;
 // Keep OAuth access token strictly in memory (never in localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
+
+function formatAuthError(err: unknown): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+
+  switch (code) {
+    case 'auth/popup-blocked':
+      return new Error(
+        'El navegador bloqueó la ventana de Google. Permite ventanas emergentes para este sitio (o abre la app en una pestaña nueva) y vuelve a intentarlo.'
+      );
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return new Error('Cerraste la ventana de inicio de sesión antes de completar el acceso.');
+    case 'auth/unauthorized-domain':
+      return new Error(
+        `Este dominio (${window.location.hostname}) aún no está autorizado en Firebase Authentication > Authorized domains.`
+      );
+    case 'auth/operation-not-allowed':
+      return new Error(
+        'El inicio de sesión con Google no está habilitado en la consola de Firebase Authentication.'
+      );
+    case 'auth/network-request-failed':
+      return new Error('Error de red al conectar con Google. Revisa tu conexión o extensiones.');
+    default: {
+      const msg = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.';
+      return new Error(code ? `${msg} (${code})` : msg);
+    }
+  }
+}
 
 export function initSheetsAuth(
   onAuthSuccess: (user: User, token: string) => void,
@@ -49,6 +81,8 @@ export async function signInWithGoogleSheets(): Promise<{
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    throw formatAuthError(err);
   } finally {
     isSigningIn = false;
   }

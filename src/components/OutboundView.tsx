@@ -25,6 +25,7 @@ import {
   signOutSheets,
 } from '../lib/firebaseAuth';
 import {
+  extractGid,
   extractSpreadsheetId,
   fetchSheetRows,
   fetchSpreadsheetMeta,
@@ -104,6 +105,7 @@ export function OutboundView({
   const [serverSheetConfigured, setServerSheetConfigured] = useState<boolean>(false);
   const [showCustomSheet, setShowCustomSheet] = useState<boolean>(false);
   const autoSyncedRef = useRef(false);
+  const autoPublicTriedRef = useRef(false);
 
   // Filters & drawers
   const [stageFilter, setStageFilter] = useState<OutboundStage[]>(OUTBOUND_STAGES);
@@ -235,6 +237,58 @@ export function OutboundView({
     }
   };
 
+  const handleSyncPublicSheet = async (opts: {
+    sheetId?: string;
+    gid?: string;
+    silentIfPrivate?: boolean;
+  }) => {
+    if (!opts.silentIfPrivate) {
+      setSyncError(null);
+      setImportSummary(null);
+    }
+    setIsSyncing(true);
+    try {
+      const params = new URLSearchParams();
+      if (opts.sheetId) params.set('sheetId', opts.sheetId);
+      if (opts.gid) params.set('gid', opts.gid);
+      const qs = params.toString();
+      const res = await fetch(`/api/outbound/sheet/public${qs ? `?${qs}` : ''}`);
+      const data = (await res.json().catch(() => null)) as {
+        error?: string;
+        title?: string;
+        rows?: Array<Record<string, string>>;
+      } | null;
+
+      if (!res.ok || !data || data.error) {
+        if (opts.silentIfPrivate && res.status === 403) return;
+        throw new Error(data?.error || `Error al leer la hoja (HTTP ${res.status}).`);
+      }
+
+      const summary = upsertOutbound(leads, data.rows ?? []);
+      setImportSummary(summary);
+      onImportLeads(summary.next);
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+      );
+      setSyncError(null);
+    } catch (err) {
+      if (!opts.silentIfPrivate) {
+        setSyncError(
+          err instanceof Error ? err.message : 'Error al leer la hoja de Google Sheets.'
+        );
+      }
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (serverSheetConfigured && !accessToken && !showCustomSheet && !autoPublicTriedRef.current && leads.length === 0) {
+      autoPublicTriedRef.current = true;
+      void handleSyncPublicSheet({ silentIfPrivate: true });
+    }
+  }, [serverSheetConfigured, accessToken, showCustomSheet, leads.length]);
+
   useEffect(() => {
     if (serverSheetConfigured && accessToken && !showCustomSheet && !autoSyncedRef.current) {
       autoSyncedRef.current = true;
@@ -247,7 +301,11 @@ export function OutboundView({
 
   const handleSyncSheet = async (overrideTab?: string) => {
     if (serverSheetConfigured && !showCustomSheet) {
-      await handleSyncServerSheet(undefined, overrideTab);
+      if (accessToken) {
+        await handleSyncServerSheet(undefined, overrideTab);
+      } else {
+        await handleSyncPublicSheet({});
+      }
       return;
     }
 
@@ -260,8 +318,9 @@ export function OutboundView({
       return;
     }
 
+    // If not signed in with Google, read directly via server CSV link endpoint (works when shared by link)
     if (!accessToken) {
-      setSyncError('Primero inicia sesión con Google para leer tu hoja.');
+      await handleSyncPublicSheet({ sheetId, gid: extractGid(sheetInput) });
       return;
     }
 
@@ -502,7 +561,6 @@ export function OutboundView({
           type="button"
           disabled={
             isSyncing ||
-            !accessToken ||
             ((!serverSheetConfigured || showCustomSheet) && !sheetInput.trim())
           }
           onClick={() => void handleSyncSheet()}

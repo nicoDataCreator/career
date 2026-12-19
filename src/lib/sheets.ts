@@ -26,6 +26,11 @@ export function extractSpreadsheetId(input: string): string | null {
   return null;
 }
 
+export function extractGid(input: string): string {
+  const match = input.match(/[?&#]gid=(\d{1,12})/);
+  return match ? match[1] : '0';
+}
+
 function buildError(status: number, detail: string): SheetsApiError {
   if (status === 401) {
     return new SheetsApiError(

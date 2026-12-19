@@ -257,9 +257,13 @@ async function generateWithOpenRouter(
   throw new Error(lastError);
 }
 
-function getConfiguredSheetId(): string {
-  const id = (process.env.OUTBOUND_SHEET_ID || process.env.CAREER_OS_SHEET || '').trim();
+function validateSheetId(raw: unknown): string {
+  const id = typeof raw === 'string' ? raw.trim() : '';
   return /^[a-zA-Z0-9_-]{15,100}$/.test(id) ? id : '';
+}
+
+function getConfiguredSheetId(): string {
+  return validateSheetId(process.env.OUTBOUND_SHEET_ID || process.env.CAREER_OS_SHEET || '');
 }
 
 function getBearerToken(req: Request): string | null {
@@ -269,9 +273,101 @@ function getBearerToken(req: Request): string | null {
   return token.length >= 10 && token.length <= 4096 ? token : null;
 }
 
+function parseCsvText(text: string): Array<Record<string, string>> {
+  const cleaned = text.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    const next = cleaned[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      if (row.some((c) => c.trim().length > 0)) rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch !== '\r') {
+      field += ch;
+    }
+  }
+  row.push(field);
+  if (row.some((c) => c.trim().length > 0)) rows.push(row);
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => h.trim());
+  return rows.slice(1).map((cols) => {
+    const rec: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h) rec[h] = (cols[idx] ?? '').trim();
+    });
+    return rec;
+  });
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
+
+  app.get('/api/outbound/sheet/public', async (req: Request, res: Response) => {
+    const requestedId = validateSheetId(req.query.sheetId);
+    const sheetId = requestedId || getConfiguredSheetId();
+    if (!sheetId) {
+      res.status(400).json({
+        error: 'Introduce un ID o URL válido de Google Sheets (o configura OUTBOUND_SHEET_ID en Settings > Secrets).',
+      });
+      return;
+    }
+
+    const gidRaw = typeof req.query.gid === 'string' ? req.query.gid.trim() : '0';
+    const gid = /^\d{1,12}$/.test(gidRaw) ? gidRaw : '0';
+
+    try {
+      const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+        sheetId
+      )}/gviz/tq?tqx=out:csv&gid=${gid}`;
+
+      const response = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        redirect: 'follow',
+      });
+
+      const bodyText = await response.text();
+      const lowerHead = bodyText.slice(0, 400).toLowerCase();
+
+      if (!response.ok || lowerHead.includes('<!doctype html') || lowerHead.includes('<html')) {
+        res.status(403).json({
+          error:
+            'Tu Google Sheet es privada y requiere permisos. En Google Sheets ponla en Compartir → "Cualquier persona con el enlace" (Lector) para leerla al instante sin login, o inicia sesión con Google, o sube el CSV.',
+        });
+        return;
+      }
+
+      const rows = parseCsvText(bodyText);
+      res.json({
+        title: 'Google Sheet',
+        rows,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al leer la hoja de Google Sheets.';
+      res.status(500).json({ error: msg });
+    }
+  });
 
   app.get('/api/config/providers', (_req: Request, res: Response) => {
     res.json({
