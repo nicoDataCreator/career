@@ -1,0 +1,6 @@
+{
+  "name": "Career OS",
+  "description": "Sistema personal de crecimiento profesional: marcador dual, CRM de carrera, diploma simulado, unit economics de fulfillment y pipeline outbound.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
